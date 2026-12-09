@@ -23,6 +23,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
+from collections.abc import Callable
 from typing import Any
 
 import aiohttp
@@ -46,6 +48,15 @@ _LOGGER = logging.getLogger(__name__)
 _HEADERS = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
 _REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
 _WS_TIMEOUT = 15
+# Ping interval for the long-lived listening connection, so a silently
+# dropped connection (NAT timeout, bridge offline) is noticed and redone.
+_WS_HEARTBEAT = 55
+# A listening connection that the bridge refuses only logs in again when the
+# token is at least this old (seconds). A refusal right after a login more
+# likely means the bridge is offline than an expired token, and logging in
+# on every reconnect attempt would run into the login rate limit
+# (TOO_MANY_LOGIN_ATTEMPTS) shared with polling.
+_LISTEN_RELOGIN_MIN_AGE = 600
 
 
 def ventilation_devices(config: dict[str, Any]) -> list[dict[str, Any]]:
@@ -76,10 +87,13 @@ class VascoApiClient:
         self._email = email
         self._password = password
         self._token: str | None = None
+        self._login_time: float | None = None
         # One bridge WebSocket session at a time. Overlapping writes (e.g.
         # an automation firing while the UI writes) would otherwise open
         # parallel sessions to the same bridge, which has a small, easily
         # overwhelmed network stack (issue #5).
+        # Only writes take it: the long-lived listening connection (live
+        # updates) would otherwise block every write.
         self._ws_lock = asyncio.Lock()
 
     @property
@@ -101,6 +115,7 @@ class VascoApiClient:
         if not isinstance(payload, dict) or not payload.get("userToken"):
             raise VascoAuthError("login succeeded but no userToken was returned")
         self._token = payload["userToken"]
+        self._login_time = time.monotonic()
         return self._token
 
     async def async_get_account_configuration(self) -> dict[str, Any]:
@@ -166,12 +181,81 @@ class VascoApiClient:
                 await self.async_login()
                 await self._ws_write(config, device, parameter, value)
 
+    async def async_listen(
+        self,
+        config: dict[str, Any],
+        device: dict[str, Any],
+        on_frame: Callable[[dict[str, Any]], None],
+        on_connected: Callable[[], None] | None = None,
+    ) -> None:
+        """Stay connected to the bridge's WebSocket on the Vasco cloud server
+        (the same relay the official app and writes use) and pass every JSON
+        frame it pushes to on_frame, until the connection closes.
+
+        The bridge pushes a `valueChanged` frame for each property that
+        changes on the unit (temperatures, fan speeds, level, timers, ...),
+        whoever caused the change: the official app, the RF remote, the
+        schedule or this integration. Returns when the server closes the
+        connection; raises VascoConnectionError (VascoBridgeRejectedError
+        when the bridge refuses the handshake) on failure. A refusal logs in
+        again and retries once, but only when the token is older than
+        _LISTEN_RELOGIN_MIN_AGE.
+        """
+        if self._token is None:
+            await self.async_login()
+        try:
+            await self._ws_listen(config, device, on_frame, on_connected)
+        except VascoBridgeRejectedError:
+            if (
+                self._login_time is not None
+                and time.monotonic() - self._login_time < _LISTEN_RELOGIN_MIN_AGE
+            ):
+                # The token is fresh: leave it alone and let the caller
+                # back off before trying again.
+                _LOGGER.debug(
+                    "bridge rejected the listening connection; token is fresh, not logging in"
+                )
+                raise
+            _LOGGER.debug("bridge rejected the listening connection; logging in again")
+            self._token = None
+            await self.async_login()
+            await self._ws_listen(config, device, on_frame, on_connected)
+
+    async def _ws_listen(
+        self,
+        config: dict[str, Any],
+        device: dict[str, Any],
+        on_frame: Callable[[dict[str, Any]], None],
+        on_connected: Callable[[], None] | None,
+    ) -> None:
+        url, params = self._ws_target(config, device)
+        try:
+            async with self._session.ws_connect(url, params=params, heartbeat=_WS_HEARTBEAT) as ws:
+                async with asyncio.timeout(_WS_TIMEOUT):
+                    await _ws_handshake(ws)
+                if on_connected is not None:
+                    on_connected()
+                async for msg in ws:
+                    frame = _decode_ws_json(msg)
+                    if frame is not None:
+                        on_frame(frame)
+        except TimeoutError as err:
+            raise VascoConnectionError("bridge did not confirm the WebSocket connection") from err
+        except (aiohttp.ClientError, OSError) as err:
+            raise VascoConnectionError(f"WebSocket connection failed: {err}") from err
+
+    def _ws_target(
+        self, config: dict[str, Any], device: dict[str, Any]
+    ) -> tuple[str, dict[str, str]]:
+        """The bridge WebSocket URL and query parameters for a device."""
+        bridge = find_bridge(config, device)
+        url = bridge["appServerURL"].replace("ws://", "wss://")
+        return url, {"bridgeToken": bridge["bridgeToken"], "userToken": self._token or ""}
+
     async def _ws_write(
         self, config: dict[str, Any], device: dict[str, Any], parameter: str, value: int
     ) -> None:
-        bridge = find_bridge(config, device)
-        url = bridge["appServerURL"].replace("ws://", "wss://")
-        params = {"bridgeToken": bridge["bridgeToken"], "userToken": self._token}
+        url, params = self._ws_target(config, device)
 
         # Round-trip the device object as received (apart from
         # manualSettingActiveTill, set by async_set_level like the app
@@ -199,24 +283,7 @@ class VascoApiClient:
         try:
             async with asyncio.timeout(_WS_TIMEOUT):
                 async with self._session.ws_connect(url, params=params) as ws:
-                    ready = False
-                    async for msg in ws:
-                        frame = _decode_ws_json(msg)
-                        if frame is None:
-                            continue
-                        if frame.get("functionName") == "connectionStatus":
-                            _LOGGER.debug("bridge connectionStatus: %s", frame.get("status"))
-                            if frame.get("status") != "OK":
-                                raise VascoBridgeRejectedError(
-                                    "bridge rejected the WebSocket connection: "
-                                    f"{frame.get('status')}"
-                                )
-                            ready = True
-                            break
-                    if not ready:
-                        raise VascoConnectionError(
-                            "bridge closed the WebSocket before it was ready"
-                        )
+                    await _ws_handshake(ws)
 
                     await ws.send_bytes(account_properties_changed.encode())
                     await ws.send_bytes(write_data.encode())
@@ -306,6 +373,21 @@ def _is_auth_error(error_code: str) -> bool:
     if "TOO_MANY" in code:
         return False
     return any(kw in code for kw in ("LOGIN", "TOKEN", "AUTH", "NOT_VERIFIED"))
+
+
+async def _ws_handshake(ws: aiohttp.ClientWebSocketResponse) -> None:
+    """Wait for the bridge's connectionStatus frame after connecting."""
+    async for msg in ws:
+        frame = _decode_ws_json(msg)
+        if frame is None or frame.get("functionName") != "connectionStatus":
+            continue
+        _LOGGER.debug("bridge connectionStatus: %s", frame.get("status"))
+        if frame.get("status") != "OK":
+            raise VascoBridgeRejectedError(
+                f"bridge rejected the WebSocket connection: {frame.get('status')}"
+            )
+        return
+    raise VascoConnectionError("bridge closed the WebSocket before it was ready")
 
 
 def _decode_ws_json(msg: aiohttp.WSMessage) -> dict[str, Any] | None:
