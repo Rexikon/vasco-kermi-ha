@@ -33,8 +33,9 @@ endorsed, or supported by Vasco.
 - **Live updates** — keeps a WebSocket open to the Vasco cloud, which relays
   your bridge's changes the same way it does for the official app, so changes
   show up within seconds, including ones made from the app, the RF remote or
-  the schedule. Nothing connects to the bridge on your local network. Can be
-  turned off in the integration's Options.
+  the schedule. Nothing connects to the bridge on your local network. Off by
+  default while it is tried on more models; turn it on in the integration's
+  Options.
 - Also polls the account once a minute by default (configurable in the
   integration's Options). While live updates are connected, polling slows
   down to every 5 minutes and only serves as a fallback.
@@ -61,7 +62,7 @@ endorsed, or supported by Vasco.
 then enter the same email and password you use in the official Vasco app.
 
 The polling interval (default 60s, matching the official app) and live
-updates (on by default) can be changed afterwards from the integration's
+updates (off by default) can be changed afterwards from the integration's
 **Configure** button.
 
 ## Known limitations

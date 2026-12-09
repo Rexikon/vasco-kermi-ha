@@ -8,10 +8,11 @@ from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
+import pytest
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.vasco_ventilation.const import CONF_LIVE_UPDATES
+from custom_components.vasco_ventilation.const import CONF_LIVE_UPDATES, DOMAIN
 from custom_components.vasco_ventilation.coordinator import (
     LIVE_POLL_INTERVAL,
     apply_value_changed,
@@ -58,6 +59,31 @@ def test_apply_value_changed_ignores_other_frames() -> None:
     assert (
         apply_value_changed(data, {"functionName": "accountPropertiesChanged", "payload": "[]"})
         is None
+    )
+
+
+def test_apply_value_changed_checks_the_bridge() -> None:
+    data = copy.deepcopy(ACCOUNT_CONFIG)
+    other = {**data["deviceProperties"][0], "serial": "OTHER", "macAddress": "00:00:00:00:00:02"}
+    data["deviceProperties"].append(other)
+    mac = data["deviceProperties"][0]["macAddress"]
+    # A frame from bridge 1 that points at bridge 2's device is dropped ...
+    assert apply_value_changed(data, _frame("level", 3, index=1), mac) is None
+    # ... while one for its own device still applies.
+    updated = apply_value_changed(data, _frame("level", 3, index=0), mac)
+    assert updated is not None
+    assert updated["deviceProperties"][0]["level"] == 3
+
+
+@pytest.fixture
+def config_entry() -> MockConfigEntry:
+    """An entry with live updates turned on (they are opt-in)."""
+    return MockConfigEntry(
+        domain=DOMAIN,
+        title="user@example.com",
+        unique_id="user@example.com",
+        data={"email": "user@example.com", "password": "secret"},
+        options={CONF_LIVE_UPDATES: True},
     )
 
 
@@ -125,13 +151,16 @@ async def test_polling_slows_down_while_connected(
     assert await hass.config_entries.async_unload(config_entry.entry_id)
 
 
-async def test_live_updates_can_be_turned_off(hass: HomeAssistant, mock_client: AsyncMock) -> None:
+@pytest.mark.parametrize("options", [{}, {CONF_LIVE_UPDATES: False}])
+async def test_live_updates_are_off_unless_turned_on(
+    hass: HomeAssistant, mock_client: AsyncMock, options: dict[str, Any]
+) -> None:
     entry = MockConfigEntry(
-        domain="vasco_ventilation",
+        domain=DOMAIN,
         title="user@example.com",
         unique_id="user@example.com",
         data={"email": "user@example.com", "password": "secret"},
-        options={CONF_LIVE_UPDATES: False},
+        options=options,
     )
     await _setup(hass, entry)
     mock_client.async_listen.assert_not_called()

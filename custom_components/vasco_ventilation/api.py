@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -50,6 +51,12 @@ _WS_TIMEOUT = 15
 # Ping interval for the long-lived listening connection, so a silently
 # dropped connection (NAT timeout, bridge offline) is noticed and redone.
 _WS_HEARTBEAT = 55
+# A listening connection that the bridge refuses only logs in again when the
+# token is at least this old (seconds). A refusal right after a login more
+# likely means the bridge is offline than an expired token, and logging in
+# on every reconnect attempt would run into the login rate limit
+# (TOO_MANY_LOGIN_ATTEMPTS) shared with polling.
+_LISTEN_RELOGIN_MIN_AGE = 600
 
 
 def ventilation_devices(config: dict[str, Any]) -> list[dict[str, Any]]:
@@ -80,6 +87,7 @@ class VascoApiClient:
         self._email = email
         self._password = password
         self._token: str | None = None
+        self._login_time: float | None = None
 
     @property
     def token(self) -> str | None:
@@ -100,6 +108,7 @@ class VascoApiClient:
         if not isinstance(payload, dict) or not payload.get("userToken"):
             raise VascoAuthError("login succeeded but no userToken was returned")
         self._token = payload["userToken"]
+        self._login_time = time.monotonic()
         return self._token
 
     async def async_get_account_configuration(self) -> dict[str, Any]:
@@ -179,13 +188,25 @@ class VascoApiClient:
         whoever caused the change: the official app, the RF remote, the
         schedule or this integration. Returns when the server closes the
         connection; raises VascoConnectionError (VascoBridgeRejectedError
-        when the bridge refuses the handshake) on failure.
+        when the bridge refuses the handshake) on failure. A refusal logs in
+        again and retries once, but only when the token is older than
+        _LISTEN_RELOGIN_MIN_AGE.
         """
         if self._token is None:
             await self.async_login()
         try:
             await self._ws_listen(config, device, on_frame, on_connected)
         except VascoBridgeRejectedError:
+            if (
+                self._login_time is not None
+                and time.monotonic() - self._login_time < _LISTEN_RELOGIN_MIN_AGE
+            ):
+                # The token is fresh: leave it alone and let the caller
+                # back off before trying again.
+                _LOGGER.debug(
+                    "bridge rejected the listening connection; token is fresh, not logging in"
+                )
+                raise
             _LOGGER.debug("bridge rejected the listening connection; logging in again")
             self._token = None
             await self.async_login()

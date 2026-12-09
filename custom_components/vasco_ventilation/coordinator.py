@@ -46,13 +46,19 @@ _LIVE_STABLE = 60
 LIVE_POLL_INTERVAL = timedelta(minutes=5)
 
 
-def apply_value_changed(data: dict[str, Any], frame: dict[str, Any]) -> dict[str, Any] | None:
+def apply_value_changed(
+    data: dict[str, Any], frame: dict[str, Any], mac_address: str | None = None
+) -> dict[str, Any] | None:
     """Apply a bridge `valueChanged` frame to an account configuration.
 
     The frame names a deviceProperties entry by its index in the account's
     deviceProperties list, e.g.
     {"functionName": "valueChanged", "itemName": "deviceProperties",
      "index": 0, "parameterName": "actualFanSpeedInlet", "value": 70}.
+    Only seen on single-bridge accounts so far, so it isn't known whether
+    the index is account-wide or counts per bridge. mac_address, when given,
+    is the MAC of the bridge the frame came from: a frame whose index points
+    at a device of another bridge is dropped instead of applied to it.
     Returns the updated configuration (new dicts, the input is untouched),
     or None when the frame is something else or changes nothing.
     """
@@ -69,6 +75,14 @@ def apply_value_changed(data: dict[str, Any], frame: dict[str, Any]) -> dict[str
     ):
         return None
     device = devices[index]
+    if mac_address is not None and device.get("macAddress") != mac_address:
+        _LOGGER.debug(
+            "dropping %s for device %s: it belongs to another bridge than %s",
+            parameter,
+            index,
+            mac_address,
+        )
+        return None
     value = frame.get("value")
     if parameter in device and device[parameter] == value:
         return None
@@ -149,10 +163,11 @@ class VascoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             started = time.monotonic()
             try:
                 device = self.device_by_serial(serial)
+                mac_address = device.get("macAddress")
                 await self.client.async_listen(
                     self.data,
                     device,
-                    self._async_handle_frame,
+                    lambda frame, mac=mac_address: self._async_handle_frame(frame, mac),
                     lambda: self._async_live_connected(serial),
                 )
                 reason = "closed by the server"
@@ -198,7 +213,7 @@ class VascoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.update_interval = interval
 
     @callback
-    def _async_handle_frame(self, frame: dict[str, Any]) -> None:
+    def _async_handle_frame(self, frame: dict[str, Any], mac_address: str | None = None) -> None:
         """Apply one pushed frame and notify the entities.
 
         Sets data directly instead of async_set_updated_data(): that would
@@ -207,7 +222,7 @@ class VascoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         if self.data is None:
             return
-        updated = apply_value_changed(self.data, frame)
+        updated = apply_value_changed(self.data, frame, mac_address)
         if updated is None:
             return
         self.data = updated

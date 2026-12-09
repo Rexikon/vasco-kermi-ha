@@ -8,10 +8,12 @@ from typing import Any
 import aiohttp
 import pytest
 
+from custom_components.vasco_ventilation import api
 from custom_components.vasco_ventilation.api import VascoApiClient, _is_auth_error
 from custom_components.vasco_ventilation.exceptions import (
     VascoApiError,
     VascoAuthError,
+    VascoBridgeRejectedError,
     VascoConnectionError,
 )
 
@@ -190,9 +192,27 @@ async def test_listen_passes_pushed_frames_until_closed() -> None:
     assert ws.sent == []  # listening never writes
 
 
-async def test_listen_relogs_in_when_bridge_rejects_token() -> None:
+async def test_listen_relogs_in_when_bridge_rejects_an_old_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     rejected = _StreamWS([{"functionName": "connectionStatus", "status": "INVALID"}])
     accepted = _StreamWS([{"functionName": "connectionStatus", "status": "OK"}])
     session = _Session([_login_ok("old"), _login_ok("new")], [rejected, accepted])
-    await VascoApiClient(session, "a@b.c", "x").async_listen(ACCOUNT_CONFIG, DEVICE, print)
+    client = VascoApiClient(session, "a@b.c", "x")
+    now = 1000.0
+    monkeypatch.setattr(api.time, "monotonic", lambda: now)
+    await client.async_login()
+    now += api._LISTEN_RELOGIN_MIN_AGE
+    await client.async_listen(ACCOUNT_CONFIG, DEVICE, print)
     assert [p["userToken"] for p in session.ws_params] == ["old", "new"]
+
+
+async def test_listen_keeps_a_fresh_token_when_bridge_rejects() -> None:
+    """A bridge that is offline must not cause a login on every reconnect."""
+    rejected = _StreamWS([{"functionName": "connectionStatus", "status": "INVALID"}])
+    session = _Session([_login_ok("tok")], [rejected])
+    client = VascoApiClient(session, "a@b.c", "x")
+    with pytest.raises(VascoBridgeRejectedError):
+        await client.async_listen(ACCOUNT_CONFIG, DEVICE, print)
+    assert session.posts == []  # logged in once, not again
+    assert client.token == "tok"
