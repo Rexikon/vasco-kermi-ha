@@ -76,6 +76,11 @@ class VascoApiClient:
         self._email = email
         self._password = password
         self._token: str | None = None
+        # One bridge WebSocket session at a time. Overlapping writes (e.g.
+        # an automation firing while the UI writes) would otherwise open
+        # parallel sessions to the same bridge, which has a small, easily
+        # overwhelmed network stack (issue #5).
+        self._ws_lock = asyncio.Lock()
 
     @property
     def token(self) -> str | None:
@@ -147,17 +152,19 @@ class VascoApiClient:
         that's the coordinator's job, since the only trustworthy source of
         truth is a fresh REST read, never the WS ack alone.
         """
-        if self._token is None:
-            await self.async_login()
-        try:
-            await self._ws_write(config, device, parameter, value)
-        except VascoBridgeRejectedError:
-            # Most likely an expired userToken: REST only refreshes it when
-            # a poll fails, so a write can get there first. Retry once.
-            _LOGGER.debug("bridge rejected the connection; logging in again")
-            self._token = None
-            await self.async_login()
-            await self._ws_write(config, device, parameter, value)
+        async with self._ws_lock:
+            if self._token is None:
+                await self.async_login()
+            try:
+                await self._ws_write(config, device, parameter, value)
+            except VascoBridgeRejectedError:
+                # Most likely an expired userToken: REST only refreshes it
+                # when a poll fails, so a write can get there first. Retry
+                # once.
+                _LOGGER.debug("bridge rejected the connection; logging in again")
+                self._token = None
+                await self.async_login()
+                await self._ws_write(config, device, parameter, value)
 
     async def _ws_write(
         self, config: dict[str, Any], device: dict[str, Any], parameter: str, value: int
@@ -198,6 +205,7 @@ class VascoApiClient:
                         if frame is None:
                             continue
                         if frame.get("functionName") == "connectionStatus":
+                            _LOGGER.debug("bridge connectionStatus: %s", frame.get("status"))
                             if frame.get("status") != "OK":
                                 raise VascoBridgeRejectedError(
                                     "bridge rejected the WebSocket connection: "

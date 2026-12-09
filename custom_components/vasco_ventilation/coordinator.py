@@ -78,9 +78,13 @@ class VascoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_set_level(self, serial: str, level: int) -> None:
         """Write a new level and poll briefly to reflect it quickly."""
         device = self.device_by_serial(serial)
-        await self._async_write(
-            self.client.async_set_level(self.data, device, level, self._manual_till(serial))
-        )
+        manual_till = self._manual_till(serial)
+        if device.get("level") == level and device.get("manualSettingActiveTill") == manual_till:
+            # Nothing would change. Automations often re-send the current
+            # level, and every write opens a session to the bridge (issue #5).
+            _LOGGER.debug("level %s already set on %s; not writing", level, serial)
+            return
+        await self._async_write(self.client.async_set_level(self.data, device, level, manual_till))
         await self._async_confirm(serial, lambda d: d.get("level") == level, f"level {level}")
 
     def _manual_till(self, serial: str) -> int:
