@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -157,3 +158,36 @@ async def test_write_bridge_closes_before_ready() -> None:
     session = _Session([_login_ok()], [_WS([], [])])
     with pytest.raises(VascoConnectionError, match="before it was ready"):
         await VascoApiClient(session, "a@b.c", "x").async_set_level(ACCOUNT_CONFIG, DEVICE, 2)
+
+
+async def test_writes_do_not_overlap() -> None:
+    """Concurrent writes open one bridge session at a time (issue #5)."""
+    open_sessions = 0
+    max_open = 0
+
+    class _CountingWS(_WS):
+        async def __aenter__(self) -> _CountingWS:
+            nonlocal open_sessions, max_open
+            open_sessions += 1
+            max_open = max(max_open, open_sessions)
+            await asyncio.sleep(0)
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            nonlocal open_sessions
+            open_sessions -= 1
+
+    def ws() -> _CountingWS:
+        return _CountingWS(
+            [{"functionName": "connectionStatus", "status": "OK"}],
+            [{"functionName": "dataWritten", "parameterName": "requestedLevel"}],
+        )
+
+    session = _Session([_login_ok()], [ws(), ws()])
+    client = VascoApiClient(session, "a@b.c", "x")
+    await asyncio.gather(
+        client.async_set_level(ACCOUNT_CONFIG, DEVICE, 1),
+        client.async_set_level(ACCOUNT_CONFIG, DEVICE, 3),
+    )
+    assert len(session.ws_params) == 2
+    assert max_open == 1

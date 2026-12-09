@@ -87,6 +87,28 @@ async def test_select_level_writes_with_duration(
     assert args[2:] == (3, -1)
 
 
+async def test_select_current_level_does_not_write(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: AsyncMock
+) -> None:
+    await _setup(hass, config_entry)
+    await hass.services.async_call(
+        "select", "select_option", {"entity_id": LEVEL, "option": "medium"}, blocking=True
+    )
+    mock_client.async_set_level.assert_not_called()
+
+    # The same level with a different duration is a real change.
+    await hass.services.async_call(
+        "select",
+        "select_option",
+        {"entity_id": "select.test_unit_manual_level_duration", "option": "permanent"},
+        blocking=True,
+    )
+    await hass.services.async_call(
+        "select", "select_option", {"entity_id": LEVEL, "option": "medium"}, blocking=True
+    )
+    assert mock_client.async_set_level.call_args.args[2:] == (2, -1)
+
+
 async def test_boost_not_selectable(
     hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: AsyncMock
 ) -> None:
