@@ -178,6 +178,12 @@ class VascoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 backoff = _LIVE_BACKOFF_MAX
             except VascoError as err:
                 reason = str(err)
+            except Exception:
+                # Anything else would end the task for good, while
+                # live_connected still claims the connection is up and
+                # polling stays slowed down. Log it and reconnect instead.
+                _LOGGER.exception("Unexpected error in live updates for %s", serial)
+                reason = "unexpected error"
             if serial in self.live_connected:
                 self.live_connected.discard(serial)
                 self._async_apply_poll_interval()

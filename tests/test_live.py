@@ -119,6 +119,33 @@ async def test_pushed_frames_update_entities(
     assert await hass.config_entries.async_unload(config_entry.entry_id)
 
 
+async def test_an_unexpected_error_counts_as_a_drop(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: AsyncMock
+) -> None:
+    connected = asyncio.Event()
+    calls = 0
+
+    async def listen(config, device, on_frame, on_connected=None) -> None:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            await asyncio.Event().wait()  # reconnect attempt: stay pending
+        on_connected()
+        connected.set()
+        raise RuntimeError("boom")
+
+    mock_client.async_listen.side_effect = listen
+    await _setup(hass, config_entry)
+    coordinator = config_entry.runtime_data
+    await asyncio.wait_for(connected.wait(), 1)
+    await hass.async_block_till_done()
+
+    assert coordinator.live_connected == set()
+    assert coordinator.update_interval == timedelta(seconds=60)
+
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+
+
 async def test_polling_slows_down_while_connected(
     hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: AsyncMock
 ) -> None:
