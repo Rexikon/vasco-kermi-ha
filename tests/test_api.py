@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
 import aiohttp
 import pytest
 
+from custom_components.vasco_ventilation import api
 from custom_components.vasco_ventilation.api import VascoApiClient, _is_auth_error
 from custom_components.vasco_ventilation.exceptions import (
     VascoApiError,
     VascoAuthError,
+    VascoBridgeRejectedError,
     VascoConnectionError,
 )
 
@@ -80,6 +83,17 @@ class _WS:
         self.sent.append(json.loads(data))
 
 
+class _StreamWS(_WS):
+    """A socket that yields one continuous stream of frames, then closes."""
+
+    def __init__(self, frames: list[dict]) -> None:
+        super().__init__([], [])
+        self._queue = list(frames)
+
+    def __aiter__(self) -> _StreamWS:
+        return self
+
+
 class _Session:
     def __init__(self, posts: list[Any], sockets: list[_WS] | None = None) -> None:
         self.posts = posts
@@ -89,7 +103,7 @@ class _Session:
     def post(self, url: str, **kwargs: Any) -> _Resp:
         return _Resp(self.posts.pop(0))
 
-    def ws_connect(self, url: str, params: dict) -> _WS:
+    def ws_connect(self, url: str, params: dict, **kwargs: Any) -> _WS:
         self.ws_params.append(params)
         return self.sockets.pop(0)
 
@@ -157,3 +171,82 @@ async def test_write_bridge_closes_before_ready() -> None:
     session = _Session([_login_ok()], [_WS([], [])])
     with pytest.raises(VascoConnectionError, match="before it was ready"):
         await VascoApiClient(session, "a@b.c", "x").async_set_level(ACCOUNT_CONFIG, DEVICE, 2)
+
+
+async def test_listen_passes_pushed_frames_until_closed() -> None:
+    changed = {
+        "functionName": "valueChanged",
+        "itemName": "deviceProperties",
+        "index": 0,
+        "parameterName": "level",
+        "value": 3,
+    }
+    ws = _StreamWS([{"functionName": "connectionStatus", "status": "OK"}, changed])
+    session = _Session([_login_ok()], [ws])
+    frames: list[dict] = []
+    connected: list[bool] = []
+    await VascoApiClient(session, "a@b.c", "x").async_listen(
+        ACCOUNT_CONFIG, DEVICE, frames.append, lambda: connected.append(True)
+    )
+    assert frames == [changed]
+    assert connected == [True]
+    assert ws.sent == []  # listening never writes
+
+
+async def test_listen_relogs_in_when_bridge_rejects_an_old_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rejected = _StreamWS([{"functionName": "connectionStatus", "status": "INVALID"}])
+    accepted = _StreamWS([{"functionName": "connectionStatus", "status": "OK"}])
+    session = _Session([_login_ok("old"), _login_ok("new")], [rejected, accepted])
+    client = VascoApiClient(session, "a@b.c", "x")
+    now = 1000.0
+    monkeypatch.setattr(api.time, "monotonic", lambda: now)
+    await client.async_login()
+    now += api._LISTEN_RELOGIN_MIN_AGE
+    await client.async_listen(ACCOUNT_CONFIG, DEVICE, print)
+    assert [p["userToken"] for p in session.ws_params] == ["old", "new"]
+
+
+async def test_listen_keeps_a_fresh_token_when_bridge_rejects() -> None:
+    """A bridge that is offline must not cause a login on every reconnect."""
+    rejected = _StreamWS([{"functionName": "connectionStatus", "status": "INVALID"}])
+    session = _Session([_login_ok("tok")], [rejected])
+    client = VascoApiClient(session, "a@b.c", "x")
+    with pytest.raises(VascoBridgeRejectedError):
+        await client.async_listen(ACCOUNT_CONFIG, DEVICE, print)
+    assert session.posts == []  # logged in once, not again
+    assert client.token == "tok"
+
+
+async def test_writes_do_not_overlap() -> None:
+    """Concurrent writes open one bridge session at a time (issue #5)."""
+    open_sessions = 0
+    max_open = 0
+
+    class _CountingWS(_WS):
+        async def __aenter__(self) -> _CountingWS:
+            nonlocal open_sessions, max_open
+            open_sessions += 1
+            max_open = max(max_open, open_sessions)
+            await asyncio.sleep(0)
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            nonlocal open_sessions
+            open_sessions -= 1
+
+    def ws() -> _CountingWS:
+        return _CountingWS(
+            [{"functionName": "connectionStatus", "status": "OK"}],
+            [{"functionName": "dataWritten", "parameterName": "requestedLevel"}],
+        )
+
+    session = _Session([_login_ok()], [ws(), ws()])
+    client = VascoApiClient(session, "a@b.c", "x")
+    await asyncio.gather(
+        client.async_set_level(ACCOUNT_CONFIG, DEVICE, 1),
+        client.async_set_level(ACCOUNT_CONFIG, DEVICE, 3),
+    )
+    assert len(session.ws_params) == 2
+    assert max_open == 1
