@@ -19,6 +19,9 @@ CONF_SCAN_INTERVAL_SECONDS = "scan_interval_seconds"
 # issue #5 (a D275 bridge dropping off the cloud) isn't understood yet.
 CONF_LIVE_UPDATES = "live_updates"
 DEFAULT_LIVE_UPDATES = False
+# How many days before the filters are due the order reminder turns on.
+CONF_FILTER_REMINDER_DAYS = "filter_reminder_days"
+DEFAULT_FILTER_REMINDER_DAYS = 14
 
 # Confirmed live against a real VMD-17RPS01 ("Vasco X500") unit via MITM
 # capture of the official app (2026-08-25): the requestedLevel enum used by
@@ -107,6 +110,10 @@ MANUAL_DURATION_MINUTES: dict[str, int | None] = {
 # starts them, exactly as the official app does. The unit ends them itself.
 PARAM_BOOST_MINUTES = "overrideTimeSpeed3"
 PARAM_FIREPLACE_MINUTES = "fireplaceModeTime"
+# Writing 0 restarts the filter timer, which clears filterDirty. Captured
+# from the official app on an X425 (2026-12-30); the unit reported the
+# warning as cleared on its next update, almost ten minutes later.
+PARAM_FILTER_RESET = "resetAirFilterTimer"
 DEFAULT_BOOST_MINUTES = 30
 DEFAULT_FIREPLACE_MINUTES = 10
 

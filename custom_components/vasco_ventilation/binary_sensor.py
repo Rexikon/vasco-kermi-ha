@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 from homeassistant.components.binary_sensor import (
@@ -13,10 +14,13 @@ from homeassistant.components.binary_sensor import (
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.util import dt as dt_util
 
 from .api import ventilation_devices
+from .const import CONF_FILTER_REMINDER_DAYS, DEFAULT_FILTER_REMINDER_DAYS
 from .coordinator import VascoConfigEntry, VascoCoordinator
 from .entity import VascoEntity
+from .filters import filter_due
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -65,11 +69,14 @@ async def async_setup_entry(
 ) -> None:
     """Set up binary sensors for every ventilation device on the account."""
     coordinator = entry.runtime_data
-    async_add_entities(
+    devices = ventilation_devices(coordinator.data)
+    entities: list[BinarySensorEntity] = [
         VascoBinarySensor(coordinator, device["serial"], description)
-        for device in ventilation_devices(coordinator.data)
+        for device in devices
         for description in BINARY_SENSOR_DESCRIPTIONS
-    )
+    ]
+    entities.extend(VascoOrderFiltersSensor(coordinator, device["serial"]) for device in devices)
+    async_add_entities(entities)
 
 
 class VascoBinarySensor(VascoEntity, BinarySensorEntity):
@@ -90,3 +97,30 @@ class VascoBinarySensor(VascoEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool:
         return self.entity_description.is_on_fn(self.device)
+
+
+class VascoOrderFiltersSensor(VascoEntity, BinarySensorEntity):
+    """On from some days before the filters are due, until they are replaced.
+
+    Also on while the unit reports dirty filters, so it works without a
+    replacement date too, only without the advance notice.
+    """
+
+    _attr_translation_key = "order_filters"
+    _attr_icon = "mdi:cart-outline"
+
+    def __init__(self, coordinator: VascoCoordinator, serial: str) -> None:
+        super().__init__(coordinator, serial)
+        self._attr_unique_id = f"{serial}_order_filters"
+
+    @property
+    def is_on(self) -> bool:
+        if self.device.get("filterDirty"):
+            return True
+        due = filter_due(self.device, self.coordinator.filters.replaced_on(self._serial))
+        if due is None:
+            return False
+        days = self.coordinator.config_entry.options.get(
+            CONF_FILTER_REMINDER_DAYS, DEFAULT_FILTER_REMINDER_DAYS
+        )
+        return dt_util.now().date() >= due - timedelta(days=days)

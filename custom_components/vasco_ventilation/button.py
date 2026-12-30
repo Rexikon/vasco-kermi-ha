@@ -4,7 +4,7 @@ The official app starts its timed functions by writing the duration in
 minutes to a parameter; the unit runs the function and ends it itself.
 Both buttons write the duration the unit currently holds: for Boost that
 is its configured boost time (the app never asks), for Fireplace mode the
-time last picked in the app.
+time last picked in the app. A third button resets the filter warning.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -68,11 +69,14 @@ async def async_setup_entry(
 ) -> None:
     """Set up the timed-function buttons for every ventilation device."""
     coordinator = entry.runtime_data
-    async_add_entities(
+    devices = ventilation_devices(coordinator.data)
+    entities: list[ButtonEntity] = [
         VascoButton(coordinator, device["serial"], description)
-        for device in ventilation_devices(coordinator.data)
+        for device in devices
         for description in BUTTON_DESCRIPTIONS
-    )
+    ]
+    entities.extend(VascoFilterReplacedButton(coordinator, device["serial"]) for device in devices)
+    async_add_entities(entities)
 
 
 class VascoButton(VascoEntity, ButtonEntity):
@@ -107,3 +111,23 @@ class VascoButton(VascoEntity, ButtonEntity):
         await self.coordinator.async_write_parameter(
             self._serial, description.parameter, self._minutes(), description.confirmed
         )
+
+
+class VascoFilterReplacedButton(VascoEntity, ButtonEntity):
+    """Resets the filter warning and sets the replacement date to today."""
+
+    _attr_translation_key = "filter_replaced"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:air-filter"
+
+    def __init__(self, coordinator: VascoCoordinator, serial: str) -> None:
+        super().__init__(coordinator, serial)
+        self._attr_unique_id = f"{serial}_filter_replaced_button"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        # The unit takes up to ten minutes to confirm a reset.
+        return {"waiting_for_unit": self._serial in self.coordinator.filter_reset_sent}
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_reset_filter(self._serial)

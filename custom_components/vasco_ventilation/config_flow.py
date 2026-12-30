@@ -17,8 +17,10 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import VascoApiClient, ventilation_devices
 from .const import (
+    CONF_FILTER_REMINDER_DAYS,
     CONF_LIVE_UPDATES,
     CONF_SCAN_INTERVAL_SECONDS,
+    DEFAULT_FILTER_REMINDER_DAYS,
     DEFAULT_LIVE_UPDATES,
     DOMAIN,
 )
@@ -119,7 +121,7 @@ class VascoConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class VascoOptionsFlow(OptionsFlow):
-    """Options: how often to poll the account, and live updates.
+    """Options: poll interval, live updates and the filter reminder.
 
     self.config_entry is provided by Home Assistant; assigning it in
     __init__ raises AttributeError since HA 2025.12.
@@ -140,6 +142,10 @@ class VascoOptionsFlow(OptionsFlow):
                     CONF_LIVE_UPDATES,
                     default=options.get(CONF_LIVE_UPDATES, DEFAULT_LIVE_UPDATES),
                 ): bool,
+                vol.Required(
+                    CONF_FILTER_REMINDER_DAYS,
+                    default=options.get(CONF_FILTER_REMINDER_DAYS, DEFAULT_FILTER_REMINDER_DAYS),
+                ): vol.All(vol.Coerce(int), vol.Range(min=0, max=90)),
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)
