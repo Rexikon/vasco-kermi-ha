@@ -28,6 +28,23 @@ endorsed, or supported by Vasco.
   demand (%), boost end time, filter replace interval.
 - **Binary sensors** — filter dirty, fault, defrost active, fireplace mode
   active.
+- **Filter replacement** — the "Filters replaced" button resets the unit's
+  filter warning and notes today's date. Replaced them earlier? Enter the date
+  under "Filters replaced on". The integration adds the interval set in the
+  unit to get the due date, and "Order filters" turns on 14 days before it
+  (configurable in Options). When the filter warning is reset on the unit or in
+  the app, the date is set to that day by itself. A reminder on your phone:
+
+  ```yaml
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.vasco_order_filters
+      to: "on"
+  actions:
+    - action: notify.notify
+      data:
+        message: Time to order new ventilation filters.
+  ```
 - **Diagnostics** — download a redacted diagnostics dump from the entry's
   three-dot menu for bug reports.
 - **Live updates** — keeps a WebSocket open to the Vasco cloud, which relays
@@ -89,6 +106,10 @@ they were never confirmed to work correctly, rather than shipping a guess:
   A level write here polls for up to ~18s to reflect success quickly; if the
   unit doesn't confirm within that window, a warning is logged (the entity
   will still update whenever it *does* catch up on the next regular poll).
+- **A filter reset takes a while to show.** The unit confirms it with its next
+  update, up to about ten minutes later (the official app keeps showing the
+  warning meanwhile too). If it doesn't within 30 minutes, a repair issue
+  appears. Captured on an X425; reports from other models are welcome.
 - **`controlMode` is intentionally left untouched.** The official app never
   switches it to `"manual"` and neither does this integration. How long a
   manual level holds is set by `manualSettingActiveTill` instead (0 = until
@@ -114,6 +135,10 @@ very welcome.
 | `sensor` | Preheater demand | % (diagnostic), unknown when no preheater is fitted |
 | `sensor` | Boost ends | timestamp, only while Boost runs |
 | `sensor` | Filter replace interval | days (diagnostic) |
+| `button` | Filters replaced | config, resets the filter warning and sets the date below |
+| `date` | Filters replaced on | config, editable; set to today when the filter warning clears |
+| `sensor` | Filter replacement due | date, unknown until the date above is known |
+| `binary_sensor` | Order filters | No / Yes; also on while the filters are reported dirty |
 | `binary_sensor` | Filter dirty | No / Yes |
 | `binary_sensor` | Fault | None / Yes |
 | `binary_sensor` | Defrost active | diagnostic |

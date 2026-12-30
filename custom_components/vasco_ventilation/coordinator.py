@@ -12,7 +12,9 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import VascoApiClient, find_bridge, ventilation_devices
 from .const import (
@@ -22,8 +24,10 @@ from .const import (
     MANUAL_DURATION_UNTIL_SCHEDULE,
     MANUAL_PERMANENT,
     MANUAL_UNTIL_NEXT_SCHEDULE,
+    PARAM_FILTER_RESET,
 )
 from .exceptions import VascoAuthError, VascoError, VascoNoDevicesError
+from .filters import FilterLog
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,6 +48,13 @@ _LIVE_STABLE = 60
 # only backs up the pushed values (and picks up fields the bridge doesn't
 # push); it returns to the configured interval when a connection drops.
 LIVE_POLL_INTERVAL = timedelta(minutes=5)
+
+# How long the unit gets to clear the filter warning after a reset. An X425
+# reports about every 10 minutes (at most 21 minutes apart over ten days).
+_FILTER_RESET_TIMEOUT = 30 * 60
+# A filter warning that clears this soon after the date was set belongs to
+# that same replacement, so the date is kept.
+_SAME_REPLACEMENT = timedelta(days=7)
 
 
 def apply_value_changed(
@@ -102,6 +113,7 @@ class VascoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         config_entry: VascoConfigEntry,
         client: VascoApiClient,
         update_interval: timedelta,
+        filters: FilterLog,
     ) -> None:
         super().__init__(
             hass,
@@ -111,6 +123,9 @@ class VascoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             update_interval=update_interval,
         )
         self.client = client
+        self.filters = filters
+        # When a filter reset was sent that the unit hasn't confirmed yet.
+        self.filter_reset_sent: dict[str, float] = {}
         # Per-device choice of how long a level set from HA holds, kept by
         # the "manual level duration" select (restored across restarts).
         self.manual_duration: dict[str, str] = {}
@@ -122,11 +137,68 @@ class VascoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
-            return await self.client.async_get_account_configuration()
+            config = await self.client.async_get_account_configuration()
         except VascoAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except VascoError as err:
             raise UpdateFailed(str(err)) from err
+        self._async_track_filters(config)
+        return config
+
+    @callback
+    def _async_track_filters(self, config: dict[str, Any]) -> None:
+        """Compare new data with the current; call before replacing self.data."""
+        if self.data is None:
+            return
+        previous = {d.get("serial"): d for d in ventilation_devices(self.data)}
+        for device in ventilation_devices(config):
+            serial = device.get("serial")
+            if serial is not None and serial in previous:
+                self._async_track_filter(serial, previous[serial], device, time.time())
+
+    @callback
+    def _async_track_filter(
+        self, serial: str, old: dict[str, Any], device: dict[str, Any], now: float
+    ) -> None:
+        """Follow the filter warning: note a reset, report one that failed."""
+        issue_id = f"filter_reset_{serial}"
+        if device.get("filterDirty") == 0:
+            self.filter_reset_sent.pop(serial, None)
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+            if old.get("filterDirty"):
+                # Reset from here, on the unit or in the app.
+                today = dt_util.now().date()
+                known = self.filters.replaced_on(serial)
+                if known is None or today - known > _SAME_REPLACEMENT:
+                    self.filters.set_replaced_on(serial, today)
+            return
+        sent = self.filter_reset_sent.get(serial)
+        if sent is not None and now - sent >= _FILTER_RESET_TIMEOUT:
+            del self.filter_reset_sent[serial]
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                issue_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="filter_reset_failed",
+                translation_placeholders={"name": device.get("name") or serial},
+            )
+
+    async def async_reset_filter(self, serial: str) -> None:
+        """Restart the unit's filter timer and set the date to today.
+
+        Doesn't wait for the warning to clear like other writes do: the unit
+        only reports that with its next update, up to ten minutes later.
+        """
+        device = self.device_by_serial(serial)
+        await self._async_write(
+            self.client.async_write_parameter(self.data, device, PARAM_FILTER_RESET, 0)
+        )
+        self.filters.set_replaced_on(serial, dt_util.now().date())
+        if device.get("filterDirty"):
+            self.filter_reset_sent[serial] = time.time()
+        self.async_update_listeners()
 
     @callback
     def async_start_live_updates(self) -> None:
@@ -231,6 +303,7 @@ class VascoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         updated = apply_value_changed(self.data, frame, mac_address)
         if updated is None:
             return
+        self._async_track_filters(updated)
         self.data = updated
         self.async_update_listeners()
 
@@ -322,6 +395,7 @@ class VascoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "poll %s/%s after %s failed: %s", attempt + 1, _CONFIRM_POLL_ATTEMPTS, what, err
                 )
                 continue
+            self._async_track_filters(config)
             self.async_set_updated_data(config)
             try:
                 if confirmed(self.device_by_serial(serial)):

@@ -18,6 +18,7 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
 )
 from .coordinator import VascoConfigEntry, VascoCoordinator
+from .filters import FilterLog
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -26,6 +27,7 @@ PLATFORMS: list[Platform] = [
     Platform.SENSOR,
     Platform.BINARY_SENSOR,
     Platform.BUTTON,
+    Platform.DATE,
 ]
 
 
@@ -39,7 +41,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: VascoConfigEntry) -> boo
         timedelta(seconds=scan_interval_seconds) if scan_interval_seconds else DEFAULT_SCAN_INTERVAL
     )
 
-    coordinator = VascoCoordinator(hass, entry, client, update_interval)
+    filters = FilterLog(hass, entry.entry_id)
+    await filters.async_load()
+    coordinator = VascoCoordinator(hass, entry, client, update_interval, filters)
     # Raises ConfigEntryAuthFailed (bad credentials -> triggers reauth) or
     # ConfigEntryNotReady (network hiccup -> HA retries setup later) as
     # appropriate; both are handled by the DataUpdateCoordinator base class.
@@ -60,6 +64,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: VascoConfigEntry) -> boo
 async def async_unload_entry(hass: HomeAssistant, entry: VascoConfigEntry) -> bool:
     """Unload a config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: VascoConfigEntry) -> None:
+    """Delete the stored filter dates along with the config entry."""
+    await FilterLog(hass, entry.entry_id).async_remove()
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: VascoConfigEntry) -> None:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -28,6 +28,7 @@ from .api import ventilation_devices
 from .const import LEVEL_BOOST
 from .coordinator import VascoConfigEntry, VascoCoordinator
 from .entity import VascoEntity
+from .filters import filter_due
 
 
 def _first(device: dict[str, Any], *keys: str) -> Any:
@@ -238,11 +239,14 @@ async def async_setup_entry(
 ) -> None:
     """Set up sensors for every ventilation device on the account."""
     coordinator = entry.runtime_data
-    async_add_entities(
+    devices = ventilation_devices(coordinator.data)
+    entities: list[SensorEntity] = [
         VascoSensor(coordinator, device["serial"], description)
-        for device in ventilation_devices(coordinator.data)
+        for device in devices
         for description in SENSOR_DESCRIPTIONS
-    )
+    ]
+    entities.extend(VascoFilterDueSensor(coordinator, device["serial"]) for device in devices)
+    async_add_entities(entities)
 
 
 class VascoSensor(VascoEntity, SensorEntity):
@@ -263,3 +267,19 @@ class VascoSensor(VascoEntity, SensorEntity):
     @property
     def native_value(self) -> Any:
         return self.entity_description.value_fn(self.device)
+
+
+class VascoFilterDueSensor(VascoEntity, SensorEntity):
+    """When the filters are due; unknown until the last date is known."""
+
+    _attr_translation_key = "filter_due"
+    _attr_device_class = SensorDeviceClass.DATE
+    _attr_icon = "mdi:calendar-alert"
+
+    def __init__(self, coordinator: VascoCoordinator, serial: str) -> None:
+        super().__init__(coordinator, serial)
+        self._attr_unique_id = f"{serial}_filter_due"
+
+    @property
+    def native_value(self) -> date | None:
+        return filter_due(self.device, self.coordinator.filters.replaced_on(self._serial))

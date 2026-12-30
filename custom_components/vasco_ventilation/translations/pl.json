@@ -34,10 +34,12 @@
         "title": "Opcje Vasco/Kermi Ventilation",
         "data": {
           "scan_interval_seconds": "Interwał odpytywania (sekundy)",
-          "live_updates": "Aktualizacje na żywo"
+          "live_updates": "Aktualizacje na żywo",
+          "filter_reminder_days": "Przypomnienie o zamówieniu filtrów (dni przed terminem)"
         },
         "data_description": {
-          "live_updates": "Utrzymuj otwarte połączenie z chmurą Vasco, jak oficjalna aplikacja, i pokazuj zmiany (także z aplikacji lub pilota) w ciągu kilku sekund. Gdy działa, odpytywanie zwalnia do co 5 minut i służy jako zapas. Domyślnie wyłączone, dopóki nie zostanie sprawdzone na większej liczbie modeli."
+          "live_updates": "Utrzymuj otwarte połączenie z chmurą Vasco, jak oficjalna aplikacja, i pokazuj zmiany (także z aplikacji lub pilota) w ciągu kilku sekund. Gdy działa, odpytywanie zwalnia do co 5 minut i służy jako zapas. Domyślnie wyłączone, dopóki nie zostanie sprawdzone na większej liczbie modeli.",
+          "filter_reminder_days": "Tyle dni przed terminem wymiany włącza się „Zamów filtry”."
         }
       }
     }
@@ -82,6 +84,9 @@
       },
       "filter_replace_interval": {
         "name": "Okres wymiany filtra"
+      },
+      "filter_due": {
+        "name": "Termin wymiany filtrów"
       }
     },
     "select": {
@@ -140,6 +145,14 @@
       },
       "fireplace": {
         "name": "Tryb kominkowy"
+      },
+      "filter_replaced": {
+        "name": "Filtry wymienione",
+        "state_attributes": {
+          "waiting_for_unit": {
+            "name": "Oczekiwanie na rekuperator"
+          }
+        }
       }
     },
     "binary_sensor": {
@@ -170,6 +183,18 @@
           "off": "Nie",
           "on": "Tak"
         }
+      },
+      "order_filters": {
+        "name": "Zamów filtry",
+        "state": {
+          "off": "Nie",
+          "on": "Tak"
+        }
+      }
+    },
+    "date": {
+      "filter_replaced": {
+        "name": "Data wymiany filtrów"
       }
     }
   },
@@ -182,6 +207,12 @@
     },
     "level_not_settable": {
       "message": "Nie można tu wybrać „{option}” (dostępne: {supported}). Przewietrzanie uruchamia się osobnym przyciskiem."
+    }
+  },
+  "issues": {
+    "filter_reset_failed": {
+      "title": "Alarm filtra ({name}) nie został skasowany",
+      "description": "Polecenie skasowania wysłano ponad 30 minut temu, ale {name} nadal zgłasza zabrudzone filtry. Naciśnij ponownie „Filtry wymienione” albo skasuj alarm w oficjalnej aplikacji."
     }
   }
 }

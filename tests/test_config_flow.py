@@ -12,6 +12,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.vasco_ventilation.const import (
+    CONF_FILTER_REMINDER_DAYS,
     CONF_LIVE_UPDATES,
     CONF_SCAN_INTERVAL_SECONDS,
     DOMAIN,
@@ -94,13 +95,18 @@ async def test_reauth(
     assert config_entry.data["password"] == "new-secret"
 
 
+OPTIONS = {
+    CONF_SCAN_INTERVAL_SECONDS: 120,
+    CONF_LIVE_UPDATES: False,
+    CONF_FILTER_REMINDER_DAYS: 21,
+}
+
+
 async def test_options_flow(hass: HomeAssistant, config_entry: MockConfigEntry) -> None:
     """Regression: the options flow crashed on HA >= 2025.12."""
     config_entry.add_to_hass(hass)
     result = await hass.config_entries.options.async_init(config_entry.entry_id)
     assert result["type"] is FlowResultType.FORM
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_SCAN_INTERVAL_SECONDS: 120, CONF_LIVE_UPDATES: False}
-    )
+    result = await hass.config_entries.options.async_configure(result["flow_id"], OPTIONS)
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert config_entry.options == {CONF_SCAN_INTERVAL_SECONDS: 120, CONF_LIVE_UPDATES: False}
+    assert config_entry.options == OPTIONS
